@@ -7,6 +7,8 @@ pub mod geometry;
 pub mod install;
 pub mod layer;
 pub mod simulation;
+#[cfg(any(target_os = "linux", test))]
+pub mod software;
 #[cfg(windows)]
 pub mod update;
 pub mod version;
