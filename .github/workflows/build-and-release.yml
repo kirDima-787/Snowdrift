@@ -21,7 +21,7 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS (DMG)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -137,6 +137,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     needs: [build-macos, build-linux, build-windows]
+    if: ${{ always() && !cancelled() && (needs.build-macos.result == 'success' || needs.build-linux.result == 'success' || needs.build-windows.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
