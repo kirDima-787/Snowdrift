@@ -11,6 +11,10 @@ on:
         required: true
         default: 'v1.0.0'
 
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
@@ -27,13 +31,11 @@ jobs:
           chmod +x build-macos.sh
           ./build-macos.sh
 
-      - name: Upload DMG to Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: build/Snowdrift.dmg
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: macos-dmg
+          path: build/Snowdrift.dmg
 
   build-linux:
     name: Build Linux (x86_64)
@@ -58,13 +60,11 @@ jobs:
           cp README.md dist-linux/
           tar -czvf Snowdrift-linux-x86_64.tar.gz -C dist-linux .
 
-      - name: Upload Linux archive to Release
-        uses: softprops/action-gh-release@v2
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: Snowdrift-linux-x86_64.tar.gz
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: linux-tarball
+          path: Snowdrift-linux-x86_64.tar.gz
 
   build-windows:
     name: Build Windows (EXE)
@@ -93,6 +93,13 @@ jobs:
           }
           ./scripts/sign-windows.ps1 -Files target/release/Snowdrift.exe -PfxBase64 $env:WINDOWS_CERT_PFX_BASE64 -Password $env:WINDOWS_CERT_PASSWORD
 
+      - name: Package Portable ZIP
+        shell: pwsh
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          Compress-Archive -Path target/release/Snowdrift.exe -DestinationPath "Snowdrift-$env:TAG-Portable.zip" -Force
+
       - name: Build Windows installer around the signed app
         shell: bash
         run: |
@@ -110,18 +117,69 @@ jobs:
           }
           ./scripts/sign-windows.ps1 -Files target/release/Snowdrift-Setup.exe -PfxBase64 $env:WINDOWS_CERT_PFX_BASE64 -Password $env:WINDOWS_CERT_PASSWORD
 
-      - name: Write SHA-256 checksum
+      - name: Write SHA-256 checksum and stage artifacts
         shell: pwsh
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          $hash = (Get-FileHash target/release/Snowdrift-Setup.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  Snowdrift-Setup.exe" | Set-Content -Encoding ascii SHA256SUMS.txt
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item target/release/Snowdrift-Setup.exe dist-win/Snowdrift-Setup.exe -Force
+          Copy-Item "Snowdrift-$env:TAG-Portable.zip" "dist-win/Snowdrift-$env:TAG-Portable.zip" -Force
+          $hash = (Get-FileHash dist-win/Snowdrift-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  Snowdrift-Setup.exe" | Set-Content -Encoding ascii dist-win/SHA256SUMS.txt
 
-      - name: Upload Windows binaries to Release
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: dist-win/
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Prepare release notes
+        id: meta
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          BASE="https://github.com/${REPO}/releases/download/${TAG}"
+          {
+            echo "### Загрузка Snowdrift ${TAG}"
+            echo ""
+            echo "1. **Windows (Установщик):** [Snowdrift-Setup.exe](${BASE}/Snowdrift-Setup.exe) - официальный установщик (Рекомендуется)"
+            echo "2. **Windows (Портативная версия):** [Snowdrift-${TAG}-Portable.zip](${BASE}/Snowdrift-${TAG}-Portable.zip) - автономный zip-архив"
+            echo "3. **macOS:** [Snowdrift.dmg](${BASE}/Snowdrift.dmg) - образ диска для macOS 14 и новее"
+            echo "4. **Linux:** [Snowdrift-linux-x86_64.tar.gz](${BASE}/Snowdrift-linux-x86_64.tar.gz) - архив для Linux x86_64"
+            echo ""
+            echo "### Что нового в ${TAG}:"
+            echo ""
+            if [ -f .github/RELEASE_NOTES.md ]; then
+              cat .github/RELEASE_NOTES.md
+            fi
+          } > release-body.md
+
+      - name: Publish Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          files: |
-            target/release/Snowdrift-Setup.exe
-            SHA256SUMS.txt
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Snowdrift ${{ steps.meta.outputs.version }}
+          body_path: release-body.md
+          files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
